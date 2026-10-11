@@ -33,6 +33,8 @@ ls -la src || true
 VARIANT="${VARIANT:-test9}"
 # R41：编译优化级别可按变体覆盖（test31 用 -O0 排除优化器/原子序问题）
 OPT="-O2"
+# R42：CRT(_REENT) 串行化所需的 ld --wrap 链接 flag（仅 CRT_LOCK 变体设置）
+WRAP_LDFLAGS=""
 case "$VARIANT" in
   test9)   # ADB, 真·无信标线程（对照）
     EXTRA_FLAGS="-DTLTP_TEST9 -DTLTP_DISC_NO_THREAD -DTLTP_LOG_STAGES"
@@ -118,7 +120,22 @@ case "$VARIANT" in
     EXTRA_FLAGS="-DTLTP_TEST32 -DTLTP_MALLOC_LOCK -DTLTP_STACK_BIG -DTLTP_BISECT_NO_CRASHLOG -DTLTP_NO_EXCEPT -fno-exceptions -fno-rtti"
     EXTRA_SRC=( "$SCRIPT_DIR/src/adb.cpp" "$SCRIPT_DIR/src/rsa.cpp" "$SCRIPT_DIR/src/malloc_lock.cpp" )
     OUT="$SCRIPT_DIR/test32.exe" ;;
-  *) echo "ERROR: 未知 VARIANT=$VARIANT（支持: test9-15,17-20,24-32；test16 由 CI 单独从 wince-legacy/r13 构建；test23 由 r13proto 构建）" >&2; exit 2 ;;
+  test33)  # R42 主修复候选：test27 配方（堆锁+统一文件锁+逐行诊断）+ CRT(_REENT)锁（ld --wrap 串行化格式化/解析）
+    WRAP_LDFLAGS="-Wl,--wrap=vsnprintf,--wrap=_vsnprintf,--wrap=snprintf,--wrap=_snprintf,--wrap=sscanf"
+    EXTRA_FLAGS="-DTLTP_TEST33 -DTLTP_UNIFY_FILELOCK -DTLTP_LOG_STAGES -DTLTP_MALLOC_LOCK -DTLTP_CRT_LOCK"
+    EXTRA_SRC=( "$SCRIPT_DIR/src/adb.cpp" "$SCRIPT_DIR/src/rsa.cpp" "$SCRIPT_DIR/src/malloc_lock.cpp" )
+    OUT="$SCRIPT_DIR/test33.exe" ;;
+  test34)  # R42 全家桶2.0：CRT锁 + 堆锁 + 512KB大栈 + 关crash.log（最干净 + 最大生存概率）
+    WRAP_LDFLAGS="-Wl,--wrap=vsnprintf,--wrap=_vsnprintf,--wrap=snprintf,--wrap=_snprintf,--wrap=sscanf"
+    EXTRA_FLAGS="-DTLTP_TEST34 -DTLTP_MALLOC_LOCK -DTLTP_CRT_LOCK -DTLTP_STACK_BIG -DTLTP_BISECT_NO_CRASHLOG"
+    EXTRA_SRC=( "$SCRIPT_DIR/src/adb.cpp" "$SCRIPT_DIR/src/rsa.cpp" "$SCRIPT_DIR/src/malloc_lock.cpp" )
+    OUT="$SCRIPT_DIR/test34.exe" ;;
+  test35)  # R42 分账候选：仅 CRT锁（无堆锁）——若35活则堆锁非必需；若35死33活则两者都要
+    WRAP_LDFLAGS="-Wl,--wrap=vsnprintf,--wrap=_vsnprintf,--wrap=snprintf,--wrap=_snprintf,--wrap=sscanf"
+    EXTRA_FLAGS="-DTLTP_TEST35 -DTLTP_UNIFY_FILELOCK -DTLTP_LOG_STAGES -DTLTP_CRT_LOCK"
+    EXTRA_SRC=( "$SCRIPT_DIR/src/adb.cpp" "$SCRIPT_DIR/src/rsa.cpp" "$SCRIPT_DIR/src/malloc_lock.cpp" )
+    OUT="$SCRIPT_DIR/test35.exe" ;;
+  *) echo "ERROR: 未知 VARIANT=$VARIANT（支持: test9-15,17-20,24-35；test16 由 CI 单独从 wince-legacy/r13 构建；test23 由 r13proto 构建）" >&2; exit 2 ;;
 esac
 
 echo ">> building $OUT  (VARIANT=$VARIANT)"
@@ -133,6 +150,7 @@ echo ">> building $OUT  (VARIANT=$VARIANT)"
   "$SCRIPT_DIR/src/crashlog.cpp" \
   -o "$OUT" \
   -lws2 -liphlpapi \
+  ${WRAP_LDFLAGS} \
   -static-libgcc -static-libstdc++
 # 注意：-liphlpapi 必须带上（net.cpp 用 GetAdaptersInfo 枚举网卡找网关），
 # 缺了会 undefined reference to `GetAdaptersInfo` 链接失败。

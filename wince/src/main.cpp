@@ -181,6 +181,15 @@ static const WCHAR* EXE_TAGW = L"test31";
 #elif defined(TLTP_TEST32)
 static const char*  EXE_TAG  = "test32";
 static const WCHAR* EXE_TAGW = L"test32";
+#elif defined(TLTP_TEST33)
+static const char*  EXE_TAG  = "test33";
+static const WCHAR* EXE_TAGW = L"test33";
+#elif defined(TLTP_TEST34)
+static const char*  EXE_TAG  = "test34";
+static const WCHAR* EXE_TAGW = L"test34";
+#elif defined(TLTP_TEST35)
+static const char*  EXE_TAG  = "test35";
+static const WCHAR* EXE_TAGW = L"test35";
 #elif defined(USB_NET_ONLY)
 static const char*  EXE_TAG  = "usbnet";
 static const WCHAR* EXE_TAGW = L"usbnet";
