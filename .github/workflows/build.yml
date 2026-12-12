@@ -1,182 +1,110 @@
-name: Build tuptup.top Mirror
+name: Build Zleap Shell APK
 
+# 照抄 /Volumes/d/ai/zhibo/mobile 的 CI 通道：固定 keystore 签名 +
+# run_number 注入 versionCode，产出 release 包。签名材料：仓库 secrets
+# SIGNING_KEY(base64 PKCS12) / SIGNING_KEY_ALIAS / SIGNING_KEY_PASSWORD /
+# SIGNING_STORE_PASSWORD（与 gloai 同一把 key，可覆盖安装）。
 on:
   push:
-    branches: [android, main, master]
-  pull_request:
-    branches: [android, main, master]
+    branches: [ main ]
+  workflow_dispatch:
 
-env:
-  ANDROID_HOME: ${{ github.workspace }}/android-sdk
-  ANDROID_SDK_ROOT: ${{ github.workspace }}/android-sdk
+permissions:
+  contents: read
+
+concurrency:
+  group: zleap-apk-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  android:
-    name: Build Android APK
+  apk:
+    name: Build signed arm64 APK
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-      - name: Install Android cmdline-tools + SDK platform/build-tools
-        run: |
-          mkdir -p "$ANDROID_HOME/cmdline-tools"
-          curl -fsSL https://dl.google.com/android/repository/commandlinetools-linux-12266719_latest.zip -o /tmp/cmdtools.zip
-          unzip -q /tmp/cmdtools.zip -d "$ANDROID_HOME/cmdline-tools"
-          mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0"
-      - name: Install Gradle 8.6 distribution
-        run: |
-          curl -fsSL https://services.gradle.org/distributions/gradle-8.6-bin.zip -o /tmp/gradle.zip
-          mkdir -p /opt/gradle
-          unzip -q /tmp/gradle.zip -d /opt/gradle
-          echo "/opt/gradle/gradle-8.6/bin" >> "$GITHUB_PATH"
-      - name: Point project at SDK
-        run: echo "sdk.dir=$ANDROID_HOME" > android/local.properties
-      - name: Restore signing keystore
+
+      - name: Require signing secrets
+        shell: bash
         env:
           SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
-          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
           SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
-          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: |
-          set -euo pipefail
-          if [ -z "${SIGNING_KEY:-}" ] || [ -z "${SIGNING_STORE_PASSWORD:-}" ]; then
-            echo "ERROR: secrets SIGNING_KEY / SIGNING_STORE_PASSWORD 未配置" >&2
+          if [ -z "${SIGNING_KEY:-}" ] || [ -z "${SIGNING_KEY_ALIAS:-}" ] || \
+             [ -z "${{ secrets.SIGNING_KEY_PASSWORD }}" ] || \
+             [ -z "${{ secrets.SIGNING_STORE_PASSWORD }}" ]; then
+            echo "::error::缺少 secrets：SIGNING_KEY / SIGNING_KEY_ALIAS / SIGNING_KEY_PASSWORD / SIGNING_STORE_PASSWORD"
             exit 1
           fi
-          KS=android/app/tuptup-release.jks
-          # SIGNING_KEY 可能是纯 base64（GitHub 官方模板做法），也可能已是二进制；两种都兼容。
-          # 判据交给 keytool：解出来的必须能当keystore 打开，否则回退到原始字节。
-          restore_ok=0
-          if printf '%s' "$SIGNING_KEY" | base64 -d > "$KS" 2>/dev/null && [ -s "$KS" ]; then
-            if keytool -list -keystore "$KS" -storepass "$SIGNING_STORE_PASSWORD" >/tmp/ks.txt 2>&1; then
-              echo "source: base64"; restore_ok=1
-            else
-              echo "base64 解码结果不是有效 keystore，改用原始字节"
-            fi
-          fi
-          if [ "$restore_ok" -eq 0 ]; then
-            printf '%s' "$SIGNING_KEY" > "$KS"
-            keytool -list -keystore "$KS" -storepass "$SIGNING_STORE_PASSWORD" >/tmp/ks.txt 2>&1 \
-              || { echo "ERROR: keystore 打不开（store password 不对或内容不是 JKS/PKCS12）"; cat /tmp/ks.txt; exit 1; }
-            echo "source: raw"
-          fi
-          grep -q 'PrivateKeyEntry' /tmp/ks.txt \
-            || { echo "ERROR: keystore 内没有 PrivateKeyEntry，无法用于签名"; cat /tmp/ks.txt; exit 1; }
-          # alias 以 keystore 实际内容为准：secret 名给的可能是密码而非 alias
-          KEY_PASS="${SIGNING_KEY_PASSWORD:-$SIGNING_STORE_PASSWORD}"
-          ALIAS=""
-          while IFS= read -r a; do
-            [ -n "$a" ] && ALIAS="$a" && break
-          done < <(grep 'PrivateKeyEntry' /tmp/ks.txt | awk -F', ' '{print $1}')
-          [ -n "$ALIAS" ] || { echo "ERROR: 未能从 keystore 解析出 alias"; cat /tmp/ks.txt; exit 1; }
-          echo "keystore ok, alias=$ALIAS"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-provider: basic
+
+      - name: Decode and validate signing keystore
+        id: keystore
+        shell: bash
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KS="$RUNNER_TEMP/keystore.p12"
+          printf '%s' "$SIGNING_KEY" | base64 -d > "$KS"
+          [ -s "$KS" ] || { echo "::error::SIGNING_KEY 解码后为空或损坏"; exit 1; }
+          keytool -list -keystore "$KS" -storetype PKCS12 \
+            -storepass "$SIGNING_STORE_PASSWORD" -alias "$SIGNING_KEY_ALIAS" > /dev/null 2>&1 \
+            || { echo "::error::keystore 校验失败（口令/别名/格式）"; exit 1; }
           {
-            echo "storeFile=app/tuptup-release.jks"
-            echo "storePassword=$SIGNING_STORE_PASSWORD"
-            echo "keyAlias=$ALIAS"
-            echo "keyPassword=$KEY_PASS"
-          } > android/key.properties
+            echo "KS=$KS"
+            echo "ALIAS=$SIGNING_KEY_ALIAS"
+          } >> "$GITHUB_ENV"
+          echo "keystore ok ($SIGNING_KEY_ALIAS)"
+
       - name: Build release APK
-        run: gradle -p android assembleRelease --no-daemon
-      - name: Assert APK is not signed with the debug key
+        shell: bash
         run: |
-          APK=$(ls android/app/build/outputs/apk/release/*.apk | head -1)
-          python3 scripts/verify_apk_signature.py "$APK"
-      - name: Upload APK artifact
+          set -euo pipefail
+          # 把 sign.* 喂进 gradle.properties（secrets 只经这里进构建，不落盘 CI 日志）
+          cat >> gradle.properties <<EOF
+sign.storeFile=${{ env.KS }}
+sign.storePassword=${{ secrets.SIGNING_STORE_PASSWORD }}
+sign.keyAlias=${{ env.ALIAS }}
+sign.keyPassword=${{ secrets.SIGNING_KEY_PASSWORD }}
+EOF
+          # versionCode = 100 + run_number（热更新版本口径，与 mika/zhibo 一致）
+          ./gradlew :app:assembleRelease \
+            -PversionCode="$((${{ github.run_number }} + 100))" \
+            -PversionName="1.0.${{ github.run_number }}" \
+            --no-daemon
+
+      - name: Verify & name artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="$((${{ github.run_number }} + 100))"
+          APK="app/build/outputs/apk/release/app-release.apk"
+          [ -s "$APK" ] || { echo "::error::APK 未生成"; exit 1; }
+          # 校验签名（keystore 与 gloai 一致时 install -r 可覆盖）
+          apksigner verify --print-certs "$APK" | head -5
+          cp "$APK" "zleap-shell-$VER.apk"
+          echo "=== built ==="
+          ls -lh "zleap-shell-$VER.apk"
+
+      - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: tuptup-mirror-android-apk
-          path: android/app/build/outputs/apk/release/*.apk
-
-  wince-build:
-    name: Build WinCE receiver (ARM)
-    runs-on: ubuntu-latest
-    container:
-      image: ghcr.io/enlyze/windows-ce-build-environment-arm
-    steps:
-      - uses: actions/checkout@v4
-      - name: Build test9-15 + 17-20 + 24-35 variants (discovery-thread Winsock bisect + R36/R37 isolation + R39/R40/R41 fix candidates + R42 CRT-lock fix)
-        run: |
-          cd wince
-          chmod +x build_wince.sh
-          for v in 9 10 11 12 13 14 15 17 18 19 20 24 25 26 27 28 29 30 31 32 33 34 35; do
-            VARIANT=test$v ./build_wince.sh
-          done
-      - name: Build test16 (R13 legacy baseline rebuild @be6ff77)
-        run: |
-          chmod +x wince-legacy/r13/build_wince.sh
-          cd wince-legacy/r13
-          ./build_wince.sh
-          cp GLOAI.exe ../../wince/test16.exe
-      - name: Build test23 (R13 + TYPT/TUPTUP protocol hybrid — 继承 R13 不崩 + 换手机端协议，最接近成功候选)
-        run: |
-          rm -rf wince-legacy/r13proto
-          cp -r wince-legacy/r13 wince-legacy/r13proto
-          # 魔数 GLOA(0x47,0x4C,0x4F,0x41) -> TYPT(0x54,0x55,0x50,0x54)
-          sed -i 's/0x47, 0x4C, 0x4F, 0x41/0x54, 0x55, 0x50, 0x54/' wince-legacy/r13proto/src/net.cpp
-          # 信标 GLOAI|(6) -> TYPTUP|(7)
-          sed -i 's/"GLOAI|", 6/"TUPTUP|", 7/' wince-legacy/r13proto/src/net.cpp
-          chmod +x wince-legacy/r13proto/build_wince.sh
-          cd wince-legacy/r13proto
-          ./build_wince.sh
-          cp GLOAI.exe ../../wince/test23.exe
-      - name: Verify test9-20 + 23 + 24-35 PE (ARM WinCE, subsystem=9)
-        run: |
-          for f in test9 test10 test11 test12 test13 test14 test15 test16 test17 test18 test19 test20 test23 test24 test25 test26 test27 test28 test29 test30 test31 test32 test33 test34 test35; do
-            ls -la wince/$f.exe
-            /opt/cegcc-arm/bin/arm-mingw32ce-objdump -f wince/$f.exe \
-              | grep -qi "architecture: arm" || { echo "ERROR: $f not ARM"; exit 1; }
-          done
-          pe=$(od -An -tu4 -j60 -N4 wince/test9.exe | tr -d ' ')
-          subs=$(od -An -tu2 -j$((pe + 92)) -N2 wince/test9.exe | tr -d ' ')
-          echo "test9 subsystem=$subs (9 = Windows CE GUI)"
-          [ "$subs" = "9" ] || { echo "ERROR: subsystem is not 9 (Windows CE)"; exit 1; }
-          echo "test9-20 + 23: ARM Windows CE PE produced"
-      - name: Upload test9-20 + 23 variants
-        uses: actions/upload-artifact@v4
-        with:
-          name: tuptup-wince-tests
-          path: |
-            wince/test9.exe
-            wince/test10.exe
-            wince/test11.exe
-            wince/test12.exe
-            wince/test13.exe
-            wince/test14.exe
-            wince/test15.exe
-            wince/test16.exe
-            wince/test17.exe
-            wince/test18.exe
-            wince/test19.exe
-            wince/test20.exe
-            wince/test23.exe
-            wince/test24.exe
-            wince/test25.exe
-            wince/test26.exe
-            wince/test27.exe
-            wince/test28.exe
-            wince/test29.exe
-            wince/test30.exe
-            wince/test31.exe
-            wince/test32.exe
-            wince/test33.exe
-            wince/test34.exe
-            wince/test35.exe
-
-  source-check:
-    name: Source sanity check
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Verify sources present
-        run: |
-          test -f android/app/build.gradle && echo "android app module OK"
-          test -f android/app/src/main/AndroidManifest.xml && echo "manifest OK"
-          test -f wince/src/decoder.cpp && echo "wince decoder OK"
-          test -f wince/src/nanojpeg.c && echo "nanojpeg vendored OK"
+          name: zleap-shell-$VER
+          path: zleap-shell-$VER.apk
+          retention-days: 30

@@ -1,0 +1,5 @@
+name = "zleap-update"
+pages_build_output_dir = "public"
+
+[vars]
+# GITHUB_TOKEN 在 Pages 环境变量里配（只读 repo token），token 只在服务端

@@ -1,5 +1,14 @@
-# QEMU WinCE 沙箱资产（26MB NK 镜像 + 数据盘），需按技能脚本重新下载，不入库
-wince/sandbox/images/
-*.raw
-*.img
-*.ppm
+# macOS / 系统
+.DS_Store
+
+# 构建产物
+app/build/
+app/.gradle/
+.local.properties
+
+# 签名材料（本机可选）
+app/keystore.jks
+keystore.jks
+
+# Node（wrangler）
+update-worker/node_modules/
